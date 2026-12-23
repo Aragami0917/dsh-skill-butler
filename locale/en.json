@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Skill Butler",
+    "description": "Discover installed skills, check their GitHub repositories for updates, and refresh code and supported runtimes from a local-first DSH sidebar."
+  }
+}

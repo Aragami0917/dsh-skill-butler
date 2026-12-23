@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { parseTree, gitBlobHash, planDelta, applyDelta, TransferError } from '../transfer.js';
+
+const exists = async (p) => access(p).then(() => true, () => false);
+const tmp = await mkdtemp(path.join(os.tmpdir(), 'skb-transfer-'));
+try {
+  assert.equal(gitBlobHash(Buffer.from('hello\n')), 'ce013625030ba8dba906f756967f9e9ca394464a');
+  assert.throws(() => parseTree({ tree: [], truncated: true }), /不完整/);
+  const oldText = Buffer.from('old\n'), changed = Buffer.alloc(600 * 1024 + 19); for (let i = 0; i < changed.length; i++) changed[i] = (i * 31) & 255;
+  const added = Buffer.from('new file\n'), same = Buffer.from('same\n');
+  const blob = (p, data, mode = '100644') => ({ path: p, mode, type: 'blob', sha: gitBlobHash(data), size: data.length });
+  const old = { truncated: false, tree: [blob('.github/workflow.yml', Buffer.from('outside')), blob('skills/demo/keep.md', same), blob('skills/demo/change.bin', oldText), blob('skills/demo/removed.md', Buffer.from('bye')), blob('skills/demo/old-name.md', added)] };
+  const now = { truncated: false, tree: [blob('.github/workflow.yml', Buffer.from('outside2')), blob('skills/demo/keep.md', same), blob('skills/demo/change.bin', changed, '100755'), blob('skills/demo/added.md', added), blob('skills/demo/new-name.md', added)] };
+  const plan = planDelta('demo', 'b'.repeat(40), old, now, 'skills/demo');
+  assert.deepEqual(plan.changes.map((x) => x.rel).sort(), ['change.bin']);
+  assert.deepEqual(plan.reused.map((x) => [x.from, x.rel]).sort(), [['old-name.md', 'added.md'], ['old-name.md', 'new-name.md']]);
+  assert.deepEqual(plan.removed.sort(), ['old-name.md', 'removed.md']);
+  const installed = path.join(tmp, 'installed'), stage = path.join(tmp, 'stage'), cacheDir = path.join(tmp, 'cache');
+  await mkdir(path.join(installed, 'skills', 'demo'), { recursive: true }); await mkdir(stage, { recursive: true });
+  for (const [name, data] of [['keep.md', same], ['change.bin', oldText], ['removed.md', Buffer.from('bye')], ['old-name.md', added]]) { await writeFile(path.join(installed, 'skills', 'demo', name), data); await writeFile(path.join(stage, name), data); }
+  const contents = new Map([['skills/demo/change.bin', changed], ['skills/demo/added.md', added]]);
+  let calls = 0, failIntegrity = false; const officialUrls = [];
+  const run = async (args) => {
+    calls += 1; const output = args[args.indexOf('--output') + 1]; const rangeAt = args.indexOf('--range'); const url = args.at(-1); const rel = decodeURIComponent(url.split('/').slice(6).join('/'));
+    officialUrls.push(url);
+    const data = contents.get(rel); if (!data) return { code: 22, stdout: '', stderr: 'HTTP 404' };
+    let part = data; if (rangeAt >= 0) { const [a, b] = args[rangeAt + 1].split('-').map(Number); part = data.subarray(a, b + 1); } if (failIntegrity) part = Buffer.from(part).fill(0);
+    await writeFile(output, part); return { code: 0, stdout: '', stderr: '' };
+  };
+  const base = { run, cacheDir, repoName: 'demo', display: 'demo/demo', rev: 'b'.repeat(40), oldRev: 'a'.repeat(40), oldManifest: old, newManifest: now, prefix: 'skills/demo', installedDir: path.join(installed, 'skills', 'demo'), stageDir: stage };
+  const first = await applyDelta(base); assert.equal(first.files, 1); assert.equal(first.reused, 2); assert.equal(first.cached, 0); assert.equal(first.removed, 2); assert.ok(calls >= Math.ceil(changed.length / (256 * 1024)));
+  assert.ok(officialUrls.every((url) => url.startsWith('https://raw.githubusercontent.com/')), 'official raw must be tried first when it is healthy');
+  const actualChanged = await readFile(path.join(stage, 'change.bin'));
+  const cacheChanged = await readFile(path.join(cacheDir, 'blobs', gitBlobHash(changed)));
+  assert.equal(actualChanged.length, changed.length, `unexpected stage content ${JSON.stringify(actualChanged.toString('utf8').slice(0, 20))}; cacheLen=${cacheChanged.length}; cacheHash=${gitBlobHash(cacheChanged)}; wanted=${gitBlobHash(changed)}`); assert.equal(gitBlobHash(actualChanged), gitBlobHash(changed));
+  assert.deepEqual(await readFile(path.join(stage, 'new-name.md')), added);
+  assert.deepEqual(await readFile(path.join(stage, 'keep.md')), same);
+  assert.equal(await exists(path.join(stage, 'old-name.md')), false);
+  assert.equal(await exists(path.join(stage, 'removed.md')), false);
+  assert.equal(gitBlobHash(await readFile(path.join(cacheDir, 'blobs', gitBlobHash(changed)))), gitBlobHash(changed));
+  // A second update into a fresh staging directory must reuse verified blobs without requesting a body.
+  const stage2 = path.join(tmp, 'stage2'); await mkdir(stage2, { recursive: true });
+  for (const name of ['keep.md', 'change.bin', 'removed.md', 'old-name.md']) await writeFile(path.join(stage2, name), await readFile(path.join(installed, 'skills', 'demo', name)));
+  const beforeReuse = calls; const second = await applyDelta({ ...base, stageDir: stage2 }); assert.equal(second.cached, 1); assert.equal(calls, beforeReuse);
+  assert.equal(gitBlobHash(await readFile(path.join(stage2, 'change.bin'))), gitBlobHash(changed));
+  // Corrupt bytes must fail the Git blob hash check and never touch a staged tree.
+  const stage3 = path.join(tmp, 'stage3'); await mkdir(stage3, { recursive: true });
+  for (const name of ['keep.md', 'change.bin', 'removed.md', 'old-name.md']) await writeFile(path.join(stage3, name), await readFile(path.join(installed, 'skills', 'demo', name)));
+  await rm(path.join(cacheDir, 'blobs'), { recursive: true, force: true }); failIntegrity = true;
+  await assert.rejects(applyDelta({ ...base, stageDir: stage3 }), (error) => error instanceof TransferError && error.code === 'INTEGRITY_FAILED');
+  assert.equal(gitBlobHash(await readFile(path.join(stage3, 'change.bin'))), gitBlobHash(oldText));
+  assert.equal(await exists(path.join(stage3, 'added.md')), false);
+
+  // When the official probe stalls, switch remaining work to mirrors; both
+  // completed files are still checked against the official Git tree's SHA.
+  const smallA = Buffer.from('mirror file A\n'), smallB = Buffer.from('mirror file B\n');
+  const smallManifest = { truncated: false, tree: [blob('skills/demo/a.md', smallA), blob('skills/demo/b.md', smallB)] };
+  const stageMirror = path.join(tmp, 'stage-mirror'), cacheMirror = path.join(tmp, 'cache-mirror');
+  await mkdir(stageMirror, { recursive: true });
+  const mirrorUrls = [];
+  const runAdaptive = async (args) => {
+    const output = args[args.indexOf('--output') + 1], url = args.at(-1); mirrorUrls.push(url);
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { code: 28, stdout: '', stderr: 'simulated slow official connection' };
+    const rel = decodeURIComponent(url.split('/').slice(6).join('/'));
+    const data = rel.endsWith('a.md') ? smallA : smallB;
+    await writeFile(output, data); return { code: 0, stdout: '', stderr: '' };
+  };
+  const mirrored = await applyDelta({ ...base, run: runAdaptive, cacheDir: cacheMirror, repoName: 'mirror', rev: 'c'.repeat(40), oldRev: 'd'.repeat(40), oldManifest: { truncated: false, tree: [] }, newManifest: smallManifest, stageDir: stageMirror, concurrency: 1 });
+  assert.equal(mirrored.files, 2); assert.equal(mirrored.bytes, smallA.length + smallB.length);
+  assert.deepEqual(await readFile(path.join(stageMirror, 'a.md')), smallA); assert.deepEqual(await readFile(path.join(stageMirror, 'b.md')), smallB);
+  assert.equal(mirrorUrls.filter((url) => url.startsWith('https://raw.githubusercontent.com/')).length, 1, 'official is probed only once after detection');
+  assert.equal(mirrorUrls.filter((url) => url.startsWith('https://cdn.jsdelivr.net/')).length, 2);
+  assert.ok(!mirrorUrls.some((url) => url.includes('api.github.com')), 'healthy mirrors must not consume API quota');
+
+  // A mirror cannot inject bytes, even when its response has the correct size.
+  const stageBadMirror = path.join(tmp, 'stage-bad-mirror'), cacheBadMirror = path.join(tmp, 'cache-bad-mirror');
+  await mkdir(stageBadMirror, { recursive: true });
+  const runBadMirror = async (args) => {
+    const output = args[args.indexOf('--output') + 1], url = args.at(-1);
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { code: 28, stdout: '', stderr: 'simulated slow official connection' };
+    await writeFile(output, Buffer.alloc(smallA.length, 0)); return { code: 0, stdout: '', stderr: '' };
+  };
+  await assert.rejects(applyDelta({ ...base, run: runBadMirror, cacheDir: cacheBadMirror, repoName: 'bad-mirror', rev: 'e'.repeat(40), oldRev: 'f'.repeat(40), oldManifest: { truncated: false, tree: [] }, newManifest: { truncated: false, tree: [blob('skills/demo/a.md', smallA)] }, stageDir: stageBadMirror, concurrency: 1 }), (error) => error instanceof TransferError && error.code === 'INTEGRITY_FAILED');
+  assert.equal(await exists(path.join(stageBadMirror, 'a.md')), false);
+} finally { await rm(tmp, { recursive: true, force: true }); }
+console.log('PASS transfer-delta-ranges-resume-integrity');

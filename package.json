@@ -1,0 +1,65 @@
+{
+  "name": "dsh-skill-butler",
+  "version": "1.2.0",
+  "description": "A local-first DSH sidebar to discover installed skills, check GitHub updates, and refresh code and supported runtimes.",
+  "author": "Aragami0917",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "engine.js",
+    "discovery.js",
+    "transfer.js",
+    "registry.js",
+    "client.js",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "locale/*.json",
+    "assets/icon-180.png",
+    "assets/preview.webp",
+    "examples"
+  ],
+  "engines": {
+    "node": ">=20.11",
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node test/public-defaults.test.mjs && node test/discovery.test.mjs && node test/transfer.test.mjs && node test/engine.test.mjs"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aragami0917/dsh-skill-butler.git"
+  },
+  "homepage": "https://github.com/Aragami0917/dsh-skill-butler#readme",
+  "bugs": {
+    "url": "https://github.com/Aragami0917/dsh-skill-butler/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "skills",
+    "skill-manager",
+    "plugin-manager",
+    "github-updater"
+  ]
+}

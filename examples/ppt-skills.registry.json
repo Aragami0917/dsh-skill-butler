@@ -1,0 +1,280 @@
+{
+  "repos": {
+    "ppt-master": {
+      "dir": "ppt-master",
+      "location": "source",
+      "display": "hugohe3/ppt-master",
+      "label": "PPT Master"
+    },
+    "dashi-ppt-skill": {
+      "dir": "dashi-ppt-skill",
+      "location": "source",
+      "display": "chuspeeism/dashi-ppt-skill",
+      "label": "dashi-ppt-skill"
+    },
+    "guizang-ppt-skill": {
+      "dir": "guizang-ppt-skill",
+      "location": "skill",
+      "display": "op7418/guizang-ppt-skill",
+      "label": "guizang-ppt-skill"
+    },
+    "baoyu-skills": {
+      "dir": "baoyu-skills",
+      "location": "source",
+      "display": "JimLiu/baoyu-skills",
+      "label": "baoyu-skills"
+    },
+    "GordenSuperPPTSkills": {
+      "dir": "GordenSuperPPTSkills",
+      "location": "source",
+      "display": "GordenSun/GordenSuperPPTSkills",
+      "label": "GordenSuperPPTSkills"
+    },
+    "huashu-design": {
+      "dir": "huashu-design",
+      "location": "skill",
+      "display": "alchaincyf/huashu-design",
+      "label": "huashu-design"
+    }
+  },
+  "skills": [
+    {
+      "id": "ppt-master",
+      "repo": "ppt-master",
+      "subdir": "skills/ppt-master",
+      "title": "PPT Master",
+      "tagline": "可编辑 PPTX 工作流",
+      "glyph": "P",
+      "accent": "#7257f5",
+      "description": "从品牌规范、版式重建到模板填充与成品增强，把想法做成真正可编辑的演示文稿。",
+      "tags": [
+        "PPTX",
+        "模板",
+        "全流程"
+      ],
+      "runtime": {
+        "type": "pip",
+        "manifest": "requirements.txt",
+        "label": "Python 依赖",
+        "short": "Python"
+      }
+    },
+    {
+      "id": "dashi-ppt",
+      "repo": "dashi-ppt-skill",
+      "subdir": "skills/dashi-ppt",
+      "title": "Dashi PPT",
+      "tagline": "可离线编辑的 HTML 演示",
+      "glyph": "D",
+      "accent": "#0d9488",
+      "description": "组合预置视觉主题，生成可离线打开、在浏览器里直接编辑的演示，并导出 PPTX / PDF。",
+      "tags": [
+        "HTML",
+        "可编辑",
+        "导出"
+      ],
+      "runtime": {
+        "type": "npm-ci",
+        "cwd": "project",
+        "lock": "project/package-lock.json",
+        "required": [
+          "pptxgenjs",
+          "playwright-core",
+          "tsx",
+          "esbuild"
+        ],
+        "label": "Node 运行时",
+        "short": "Node"
+      }
+    },
+    {
+      "id": "guizang-ppt-skill",
+      "repo": "guizang-ppt-skill",
+      "subdir": "",
+      "title": "歸藏 PPT Skill",
+      "tagline": "电子杂志 × 瑞士国际主义",
+      "glyph": "归",
+      "accent": "#e4602f",
+      "description": "生成横向翻页的网页演示：单 HTML、WebGL 氛围、演讲者视图与观众同步，风格鲜明。",
+      "tags": [
+        "网页 PPT",
+        "Swiss",
+        "演讲"
+      ],
+      "runtime": {
+        "type": "none",
+        "label": "纯前端 · 零依赖",
+        "short": "免依赖"
+      }
+    },
+    {
+      "id": "baoyu-slide-deck",
+      "repo": "baoyu-skills",
+      "subdir": "skills/baoyu-slide-deck",
+      "title": "宝玉 Slide Deck",
+      "tagline": "先出图，再合成整套幻灯片",
+      "glyph": "宝",
+      "accent": "#d94678",
+      "description": "从大纲与风格提示词出发生成整套幻灯片图片，再用脚本合并为 PPTX 或 PDF。",
+      "tags": [
+        "图片幻灯片",
+        "PPTX",
+        "PDF"
+      ],
+      "runtime": {
+        "type": "npm-packages",
+        "label": "Bun 运行时",
+        "short": "Bun",
+        "packages": [
+          {
+            "name": "pptxgenjs",
+            "spec": "pptxgenjs@^4.0.1"
+          },
+          {
+            "name": "pdf-lib",
+            "spec": "pdf-lib@^1.17.1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "gorden-image-pptgen",
+      "repo": "GordenSuperPPTSkills",
+      "subdir": "GordenImagePPTGen",
+      "title": "Gorden ImagePPTGen",
+      "tagline": "AI 出图，一页一屏",
+      "glyph": "G",
+      "accent": "#ca8a04",
+      "description": "围绕主题生成高信息密度的整页幻灯片图，输出每页全幅图片的图片型 PPT。",
+      "tags": [
+        "图片型 PPT",
+        "AI 出图"
+      ],
+      "runtime": {
+        "type": "python-shared",
+        "label": "Python 图像栈就绪",
+        "short": "Python",
+        "modules": [
+          "PIL",
+          "pptx",
+          "numpy",
+          "scipy"
+        ]
+      },
+      "notice": "出图阶段需要可用的图像生成后端"
+    },
+    {
+      "id": "gorden-image2pptx",
+      "repo": "GordenSuperPPTSkills",
+      "subdir": "GordenImage2PPTX",
+      "title": "Gorden Image2PPTX",
+      "tagline": "把幻灯片图片还原为可编辑 PPTX",
+      "glyph": "G2",
+      "accent": "#3563e9",
+      "description": "抠出框架与图标、复刻背景并还原文字层，把图片型演示逆向重建成可编辑的 PowerPoint。",
+      "tags": [
+        "图片还原",
+        "可编辑"
+      ],
+      "runtime": {
+        "type": "python-shared",
+        "label": "Python 图像栈就绪",
+        "short": "Python",
+        "modules": [
+          "PIL",
+          "pptx",
+          "numpy",
+          "scipy"
+        ]
+      },
+      "notice": "视觉提取阶段需要可用的图像理解后端"
+    },
+    {
+      "id": "gorden-super-ppt",
+      "repo": "GordenSuperPPTSkills",
+      "subdir": "GordenSuperPPTSkill",
+      "title": "Gorden Super PPT",
+      "tagline": "一条指令，交付两种形态",
+      "glyph": "GS",
+      "accent": "#7c3aed",
+      "description": "把出图与还原串成一条完整流水线，一次交付图片型 PPT、可编辑 PPTX 和全部中间产物。",
+      "tags": [
+        "编排",
+        "双形态交付"
+      ],
+      "runtime": {
+        "type": "python-shared",
+        "label": "Python 图像栈就绪",
+        "short": "Python",
+        "modules": [
+          "PIL",
+          "pptx",
+          "numpy",
+          "scipy"
+        ]
+      },
+      "notice": "完整流水线需要出图与视觉后端"
+    },
+    {
+      "id": "huashu-design",
+      "repo": "huashu-design",
+      "subdir": "",
+      "title": "花叔 Design",
+      "tagline": "用 HTML 做高保真设计",
+      "glyph": "花",
+      "accent": "#be3d91",
+      "description": "做原型、幻灯片、动画、可视化与专家评审；每个新设计先给三个方向，再进入执行。",
+      "tags": [
+        "HTML 设计",
+        "原型",
+        "动画"
+      ],
+      "runtime": {
+        "type": "npm-ci",
+        "cwd": "",
+        "lock": "package-lock.json",
+        "required": [
+          "playwright",
+          "pptxgenjs",
+          "pdf-lib"
+        ],
+        "label": "Playwright + 导出",
+        "short": "Node"
+      }
+    }
+  ],
+  "transforms": {
+    "gorden-image-pptgen": {
+      "replacements": [
+        [
+          "GordenImagePPTGen",
+          "gorden-image-pptgen"
+        ]
+      ]
+    },
+    "gorden-image2pptx": {
+      "replacements": [
+        [
+          "GordenImage2PPTX",
+          "gorden-image2pptx"
+        ]
+      ]
+    },
+    "gorden-super-ppt": {
+      "replacements": [
+        [
+          "GordenImagePPTGen",
+          "gorden-image-pptgen"
+        ],
+        [
+          "GordenImage2PPTX",
+          "gorden-image2pptx"
+        ],
+        [
+          "GordenSuperPPTSkill",
+          "gorden-super-ppt"
+        ]
+      ]
+    }
+  }
+}

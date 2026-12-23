@@ -1,0 +1,5 @@
+# Bundle patch: one Host entry serves the panel API; the browser half registers the sidebar icon and main panel.
+- insert:
+    - id: dsh-skill-butler
+      name: dsh-skill-butler
+      config: {}

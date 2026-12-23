@@ -400,7 +400,7 @@ try {
     const e = engine(home, registry({}, []));
     await e.init();
     const state = await e.getState();
-    assert.equal(state.product.version, '1.2.0');
+    assert.equal(state.product.version, '1.2.1');
     assert.equal(state.stats.backups, undefined);
     const persisted = JSON.parse(await fsp.readFile(path.join(dataDir, 'state.json'), 'utf8'));
     assert.equal(persisted.version, 2);

@@ -427,7 +427,7 @@ export class ButlerEngine {
     const job = this.activeJob || this.lastJob;
     return {
       schema: 1, generatedAt: new Date().toISOString(),
-      product: { name: '技能管家', english: 'Skill Butler', version: '1.2.0', tagline: '让每一个技能，都保持在最佳状态。' },
+      product: { name: '技能管家', english: 'Skill Butler', version: '1.2.1', tagline: '让每一个技能，都保持在最佳状态。' },
       skills,
       stats: {
         total: skills.length, installed: installedSkills.length,
@@ -908,6 +908,7 @@ export class ButlerEngine {
       let archiveWorkDir = null;
       let archiveRoot = null;
       let incremental = false;
+      let incrementalError = null;
       if (repo.partialClone) {
         // Untransformed skills can be upgraded from the official Git tree by
         // fetching only changed blobs. Transformed skills (Gorden) and any
@@ -937,14 +938,24 @@ export class ButlerEngine {
             incremental = true;
           } catch (error) {
             if (error?.code === 'CANCELLED' || job?.cancelRequested) throw new ButlerError('操作已取消', 'CANCELLED', 409);
-            this.#log(job, 'warn', `${skill.title} 增量升级未完成（${cleanOutput(error?.message || String(error), 180)}），自动回退官方完整归档…`, id);
+            incrementalError = cleanOutput(error?.message || String(error), 180);
+            this.#log(job, 'warn', `${skill.title} 增量升级未完成（${incrementalError}），自动回退官方完整归档…`, id);
             job.download = null;
             await fsp.rm(stageDir, { recursive: true, force: true });
           }
         }
         if (!incremental) {
           archiveWorkDir = `${stageDir}.archive`;
-          archiveRoot = await this.#downloadArchive(repo, repo.targetRev, archiveWorkDir, job);
+          try {
+            archiveRoot = await this.#downloadArchive(repo, repo.targetRev, archiveWorkDir, job);
+          } catch (error) {
+            if (error?.code === 'CANCELLED') throw error;
+            if (incrementalError) {
+              const fallbackError = cleanOutput(error?.message || String(error), 300);
+              throw new ButlerError(`增量升级失败：${incrementalError}；官方完整归档回退也失败：${fallbackError}`, 'UPDATE_FALLBACK_FAILED');
+            }
+            throw error;
+          }
           this.#checkCancelled(job);
         }
       }

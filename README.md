@@ -32,7 +32,7 @@
 
 仓库本身就是可加载的 DSH bundle，无需构建，也没有 `postinstall` 脚本。
 
-1. 从 [Releases](https://github.com/Aragami0917/dsh-skill-butler/releases) 下载 `dsh-skill-butler-1.2.0.tgz`，或在本地克隆：
+1. 从 [Releases](https://github.com/Aragami0917/dsh-skill-butler/releases) 下载 `dsh-skill-butler-1.2.1.tgz`，或在本地克隆：
 
    ```powershell
    git clone https://github.com/Aragami0917/dsh-skill-butler.git
@@ -64,7 +64,7 @@
 ## 更新与恢复机制
 
 1. 查询上游 tip。轻量 Git 引用查询慢或失败时回退到 GitHub Commits API，并在面板中如实报告失败或回退。
-2. 对无本地转换的普通 Git 技能计算文件级差异，按内容哈希复用缓存、分片续传并验证每个 blob。源站慢时自动切换 CDN／代理镜像传输；镜像不参与信任判断，损坏或截断内容不会写入技能目录。
+2. 对无本地转换的普通 Git 技能计算文件级差异，按内容哈希复用缓存、分片续传并验证每个 blob。源站慢时自动切换 CDN／代理镜像传输；大型多分片文件在分片通道失败时改用 GitHub Git Blob API 整文件回退。镜像与回退响应都不参与信任判断，只有通过官方 blob SHA 校验的内容才会写入缓存和技能目录。
 3. 在隔离暂存目录组装新版本，并执行配方声明的依赖同步。依赖准备失败不会覆盖当前可用版本。
 4. 启用新版本时，旧目录只作为**短暂的交换保护**保留；切换失败立即还原。成功后旧临时副本和任务目录立即删除，**不保存历史备份，也不提供回滚入口**。正常完成更新后不能恢复到旧版本。
 

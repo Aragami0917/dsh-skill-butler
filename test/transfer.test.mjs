@@ -76,6 +76,46 @@ try {
   assert.equal(mirrorUrls.filter((url) => url.startsWith('https://cdn.jsdelivr.net/')).length, 2);
   assert.ok(!mirrorUrls.some((url) => url.includes('api.github.com')), 'healthy mirrors must not consume API quota');
 
+  // Large files that need several range requests are the mirrors' weak spot.
+  // The official Git Blob API must recover the whole object without Range,
+  // verify its Git SHA, and only then publish it to the stage and blob cache.
+  const stageBlob = path.join(tmp, 'stage-blob'), cacheBlob = path.join(tmp, 'cache-blob');
+  await mkdir(stageBlob, { recursive: true });
+  const blobCalls = [];
+  const runBlobFallback = async (args) => {
+    const output = args[args.indexOf('--output') + 1], url = args.at(-1);
+    if (url.startsWith('https://api.github.com/')) {
+      blobCalls.push(args);
+      await writeFile(output, changed); return { code: 0, stdout: '', stderr: '' };
+    }
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { code: 28, stdout: '', stderr: 'simulated slow official range' };
+    return { code: 22, stdout: '', stderr: 'simulated mirror range failure' };
+  };
+  const blobManifest = { truncated: false, tree: [blob('skills/demo/big.bin', changed)] };
+  const viaBlob = await applyDelta({ ...base, run: runBlobFallback, cacheDir: cacheBlob, repoName: 'blob-fallback', rev: '1'.repeat(40), oldRev: '2'.repeat(40), oldManifest: { truncated: false, tree: [] }, newManifest: blobManifest, stageDir: stageBlob, concurrency: 1 });
+  assert.equal(viaBlob.files, 1); assert.equal(viaBlob.cached, 0);
+  assert.deepEqual(await readFile(path.join(stageBlob, 'big.bin')), changed);
+  assert.equal(gitBlobHash(await readFile(path.join(cacheBlob, 'blobs', gitBlobHash(changed)))), gitBlobHash(changed));
+  assert.equal(blobCalls.length, 1, 'large-file fallback must use one whole-blob request, not one per part');
+  assert.ok(blobCalls[0].at(-1).endsWith(`/git/blobs/${gitBlobHash(changed)}`), 'fallback must target the official content-addressed blob');
+  assert.ok(!blobCalls[0].includes('--range'), 'whole-blob fallback must not request a range');
+  assert.equal(await exists(path.join(cacheBlob, 'parts', `${gitBlobHash(changed)}.0.part`)), false);
+
+  // A same-sized poison response through the large-file API is rejected and
+  // must not leak into the stage, blob cache, or installed skill directory.
+  const stagePoison = path.join(tmp, 'stage-poison-blob'), cachePoison = path.join(tmp, 'cache-poison-blob');
+  await mkdir(stagePoison, { recursive: true });
+  const runPoisonBlob = async (args) => {
+    const output = args[args.indexOf('--output') + 1], url = args.at(-1);
+    if (url.startsWith('https://api.github.com/')) { await writeFile(output, Buffer.alloc(changed.length, 7)); return { code: 0, stdout: '', stderr: '' }; }
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { code: 28, stdout: '', stderr: 'simulated slow official range' };
+    return { code: 22, stdout: '', stderr: 'simulated mirror failure' };
+  };
+  await assert.rejects(applyDelta({ ...base, run: runPoisonBlob, cacheDir: cachePoison, repoName: 'blob-poison', rev: '3'.repeat(40), oldRev: '4'.repeat(40), oldManifest: { truncated: false, tree: [] }, newManifest: blobManifest, stageDir: stagePoison, concurrency: 1 }), (error) => error instanceof TransferError && error.code === 'INTEGRITY_FAILED');
+  assert.equal(await exists(path.join(stagePoison, 'big.bin')), false);
+  assert.equal(await exists(path.join(cachePoison, 'blobs', gitBlobHash(changed))), false);
+  assert.deepEqual(await readFile(path.join(installed, 'skills', 'demo', 'change.bin')), oldText);
+
   // A mirror cannot inject bytes, even when its response has the correct size.
   const stageBadMirror = path.join(tmp, 'stage-bad-mirror'), cacheBadMirror = path.join(tmp, 'cache-bad-mirror');
   await mkdir(stageBadMirror, { recursive: true });

@@ -11,6 +11,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const CHUNK = 256 * 1024;
 const CONCURRENCY = 14;
 const DIRECT_PROBE_SECONDS = 12;
+const BLOB_API_MAX_BYTES = 100 * 1024 * 1024;
 
 export class TransferError extends Error {
   constructor(message, code = 'TRANSFER_FAILED') { super(message); this.name = 'TransferError'; this.code = code; }
@@ -96,7 +97,12 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
     tasks.push({ change, final, cached, pieces }); totalBytes += change.size;
   }
   let doneBytes = 0; let completed = 0; let lastPublish = 0;
-  for (const t of tasks) if (t.cached) { doneBytes += t.change.size; completed += 1; }
+  for (const t of tasks) {
+    if (t.cached) { doneBytes += t.change.size; completed += 1; continue; }
+    for (const piece of t.pieces) {
+      try { if (piece.length > 0 && (await fsp.stat(piece.file)).size === piece.length) doneBytes += piece.length; } catch {}
+    }
+  }
   const publish = (force = false) => {
     if (!force && Date.now() - lastPublish < 220) return; lastPublish = Date.now();
     if (job) {
@@ -109,11 +115,51 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
   let failure = null;
   let directSlow = false;
   let directNoticeLogged = false;
+  // Range-capable mirrors are unreliable for some large files. The official
+  // Git Blob API returns the whole object; accept it only after verifying its
+  // Git blob SHA before publishing it to the cache.
+  const fetchWholeBlob = async (task) => {
+    const change = task.change;
+    if (failure || change.size <= 0 || change.size > BLOB_API_MAX_BYTES) return false;
+    if (task.wholeTried) return false;
+    task.wholeTried = true;
+    if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
+    const temp = `${task.final}.${process.pid}.blob`;
+    const url = `https://api.github.com/repos/${display}/git/blobs/${change.sha}`;
+    log?.('info', `${path.basename(change.path)} 的大文件分片通道不可用，尝试 GitHub Blob API 整文件校验下载…`);
+    try {
+      const result = await run([
+        '--silent', '--show-error', '--location', '--fail', '--connect-timeout', '8', '--max-time', '160',
+        '--speed-time', '30', '--speed-limit', '1024', '--header', 'Accept: application/vnd.github.raw+json',
+        '--user-agent', 'dsh-skill-butler', '--output', temp, url,
+      ], { timeoutMs: 168000 });
+      if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
+      if (result.code !== 0) return false;
+      let bytes;
+      try { bytes = await fsp.readFile(temp); } catch { return false; }
+      if (bytes.length !== change.size || gitBlobHash(bytes) !== change.sha) {
+        throw new TransferError(`大文件完整性校验失败：${change.rel}`, 'INTEGRITY_FAILED');
+      }
+      await fsp.rename(temp, task.final);
+      let recovered = 0;
+      for (const piece of task.pieces) {
+        let present = false;
+        if (piece.length > 0) try { present = (await fsp.stat(piece.file)).size === piece.length; } catch {}
+        if (!present) recovered += piece.length;
+        await fsp.rm(piece.file, { force: true });
+      }
+      doneBytes += recovered; completed += 1; publish(true);
+      log?.('success', `GitHub Blob API 整文件回退成功：${path.basename(change.path)}（${(change.size / 1024).toFixed(0)} KiB，SHA 已校验）`);
+      return true;
+    } finally {
+      await fsp.rm(temp, { force: true }).catch(() => {});
+    }
+  };
   const fetchPart = async (task, piece) => {
     const change = task.change;
     if (failure) return;
     if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
-    if (piece.length > 0) { try { if ((await fsp.stat(piece.file)).size === piece.length) return; } catch {} }
+    if (piece.length > 0) { try { if ((await fsp.stat(piece.file)).size === piece.length) return 'part'; } catch {} }
     const encoded = change.path.split('/').map(encodeURIComponent).join('/');
     const direct = `https://raw.githubusercontent.com/${display}/${rev}/${encoded}`;
     // Official raw is always tried first. Its short probe fails fast on a dead
@@ -147,23 +193,44 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
       if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
       if (result.code === 0) {
         let actual = -1; try { actual = (await fsp.stat(piece.file)).size; } catch {}
-        if (actual === piece.length) return;
+        if (actual === piece.length) return 'part';
       }
-      if (source.official && !directSlow) {
+      const officialProbeFailed = source.official && !directSlow;
+      if (officialProbeFailed) {
         directSlow = true;
         if (!directNoticeLogged) { directNoticeLogged = true; log?.('info', '官方直连响应较慢，自动切换加速镜像；下载内容仍会逐文件校验，无需手动开启 VPN。'); }
       }
       await fsp.rm(piece.file, { force: true });
+      if (officialProbeFailed && !apiAllowed && await fetchWholeBlob(task)) return 'whole';
       if (attempt < sources.length) { log?.('warn', `下载分片换源重试 ${attempt}/${sources.length - 1}：${path.basename(change.path)} @ ${piece.start}${source.mirror ? `（${source.mirror}）` : ''}`); await sleep(250 * attempt); }
     }
-    if (!failure) failure = new TransferError(`下载校验失败：${change.path}（分片 ${piece.index + 1}/${task.pieces.length}）`, 'DOWNLOAD_FAILED');
+    if (!failure && !apiAllowed && await fetchWholeBlob(task)) return 'whole';
+    return false;
   };
   let cursor = 0;
   const worker = async () => {
     while (!failure) {
       const task = tasks[cursor++]; if (!task) return;
       if (task.cached) continue;
-      for (const piece of task.pieces) { if (failure) return; const wasPresent = piece.length > 0 && existsSync(piece.file); await fetchPart(task, piece); if (failure) return; if (!wasPresent && piece.length > 0) { doneBytes += piece.length; publish(); } }
+      // Once the official range path is known to be slow, avoid repeating its
+      // failed probe for every part of a large file: the official Blob API is
+      // usually much faster and still verifies the same Git object hash.
+      if (directSlow && (task.pieces.length > 1 || task.change.size > 220 * 1024)) {
+        if (await fetchWholeBlob(task)) continue;
+        if (failure) return;
+      }
+      let whole = false;
+      for (const piece of task.pieces) {
+        if (failure) return;
+        const wasPresent = piece.length > 0 && existsSync(piece.file);
+        const result = await fetchPart(task, piece);
+        if (failure) return;
+        if (result === 'whole') { whole = true; break; }
+        if (!result) { failure = new TransferError(`下载校验失败：${task.change.path}（分片 ${piece.index + 1}/${task.pieces.length}）`, 'DOWNLOAD_FAILED'); return; }
+        if (result && !wasPresent && piece.length > 0) { doneBytes += piece.length; publish(); }
+      }
+      if (whole) continue;
+      if (failure) return;
       const temp = `${task.final}.${process.pid}.assembling`;
       const hash = createHash('sha1'); hash.update(`blob ${task.change.size}\0`);
       if (task.change.size > 0) {

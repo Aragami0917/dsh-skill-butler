@@ -1,6 +1,6 @@
 {
   "name": "dsh-skill-butler",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A local-first DSH sidebar to discover installed skills, check GitHub updates, and refresh code and supported runtimes.",
   "author": "Aragami0917",
   "type": "module",

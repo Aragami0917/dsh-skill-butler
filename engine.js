@@ -10,6 +10,8 @@ import { autoSkillPresentation, isDiscoverableName, normalizeGitHubRemote, parse
 
 const COMMAND_TIMEOUT = 12 * 60 * 1000;
 const FETCH_TIMEOUT = 2 * 60 * 1000;
+const CHECK_CONCURRENCY = 6;
+const UPDATE_REUSE_MS = 5 * 60 * 1000;
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -76,6 +78,8 @@ export class ButlerEngine {
     this.activePromise = null;
     this.lastJob = null;
     this.testHooks = options.testHooks || {};
+    this.checkConcurrency = Math.max(1, Math.min(16, Number(options.checkConcurrency) || CHECK_CONCURRENCY));
+    this.updateReuseMs = Math.max(0, Number(options.updateReuseMs ?? UPDATE_REUSE_MS) || 0);
     this.discoveryScannedAt = 0;
     this.discoveryPromise = null;
   }
@@ -427,7 +431,7 @@ export class ButlerEngine {
     const job = this.activeJob || this.lastJob;
     return {
       schema: 1, generatedAt: new Date().toISOString(),
-      product: { name: '技能管家', english: 'Skill Butler', version: '1.2.1', tagline: '让每一个技能，都保持在最佳状态。' },
+      product: { name: '技能管家', english: 'Skill Butler', version: '1.3.0', tagline: '让每一个技能，都保持在最佳状态。' },
       skills,
       stats: {
         total: skills.length, installed: installedSkills.length,
@@ -606,12 +610,22 @@ export class ButlerEngine {
         // ahead/behind baseline here. A different remote tip means available.
         if (currentRev !== targetRev) range = [0, 1];
       } else {
-        await this.#git(['fetch', '--prune', 'origin'], { cwd: repo.gitDir, job, timeoutMs: FETCH_TIMEOUT });
+        // A full clone already at the advertised tip needs no object transfer.
+        // Only fetch when the lightweight ref lookup actually finds something
+        // new; if that lookup is unavailable, let Git fetch try instead.
+        let advertised = '';
+        try { advertised = await this.#remoteTip(repo, branch, job); } catch (error) {
+          if (error?.code === 'CANCELLED' || job?.cancelRequested) throw error;
+        }
+        if (advertised === currentRev) targetRev = advertised;
+        else await this.#git(['fetch', '--prune', 'origin'], { cwd: repo.gitDir, job, timeoutMs: FETCH_TIMEOUT });
         const targetRef = `refs/remotes/${remoteBranch}`;
-        const exists = await this.#git(['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`], { cwd: repo.gitDir, job, allowFail: true });
-        if (exists.code !== 0) throw new ButlerError(`找不到 ${repo.display} 的远端分支 ${remoteBranch}`, 'REMOTE_BRANCH_MISSING');
-        targetRev = exists.stdout;
-        range = (await this.#git(['rev-list', '--left-right', '--count', `HEAD...${targetRev}`], { cwd: repo.gitDir, job })).stdout.split(/\s+/).map(Number);
+        if (!targetRev) {
+          const exists = await this.#git(['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`], { cwd: repo.gitDir, job, allowFail: true });
+          if (exists.code !== 0) throw new ButlerError(`找不到 ${repo.display} 的远端分支 ${remoteBranch}`, 'REMOTE_BRANCH_MISSING');
+          targetRev = exists.stdout;
+          range = (await this.#git(['rev-list', '--left-right', '--count', `HEAD...${targetRev}`], { cwd: repo.gitDir, job })).stdout.split(/\s+/).map(Number);
+        }
         dirtyOutput = (await this.#git(['status', '--porcelain', '--untracked-files=no'], { cwd: repo.gitDir, job })).stdout;
       }
       return {
@@ -626,84 +640,115 @@ export class ButlerEngine {
     return promise;
   }
 
-  async #checkSkills(job, ids) {
+  async #checkSkills(job, ids, { total = ids.length } = {}) {
     const repoCache = new Map();
     const checked = new Map();
-    job.phase = '查询上游';
-    job.progress.total = ids.length;
-    this.#log(job, 'info', `开始检查 ${ids.length} 个技能的上游仓库…`);
+    const connectingRepos = new Set();
+    const answeredRepos = new Set();
+    const results = new Array(ids.length);
     const failures = [];
-    try {
-      for (let index = 0; index < ids.length; index += 1) {
-        this.#checkCancelled(job);
-        const skill = this.#skill(ids[index]);
-        job.currentId = skill.id;
-        if (!this.#isInstalled(skill)) {
-          const info = { status: 'missing', checkedAt: new Date().toISOString(), error: '本地未安装该技能' };
-          this.state.lastCheck[skill.id] = info;
-          checked.set(skill.id, { ok: false, info, repo: null, skill });
-          failures.push(skill.title);
-          job.results.push({ ok: false, id: skill.id, status: 'missing', error: info.error });
-          job.progress.done = index + 1;
-          continue;
+    let next = 0;
+    let done = 0;
+    let fatal = null;
+    job.phase = '查询上游';
+    job.progress.total = total;
+    this.#log(job, 'info', `开始检查 ${ids.length} 个技能的上游仓库…`);
+    const checkOne = async (index) => {
+      this.#checkCancelled(job);
+      const skill = this.#skill(ids[index]);
+      job.currentId = skill.id;
+      if (!this.#isInstalled(skill)) {
+        const info = { status: 'missing', checkedAt: new Date().toISOString(), error: '本地未安装该技能' };
+        this.state.lastCheck[skill.id] = info;
+        checked.set(skill.id, { ok: false, info, repo: null, skill });
+        failures.push(skill.title);
+        results[index] = { ok: false, id: skill.id, status: 'missing', error: info.error };
+        return;
+      }
+      if (!skill.repo) {
+        const info = { status: 'local', checkedAt: new Date().toISOString(), installedRev: this.state.items[skill.id]?.deployedRev || null, latestRev: null, behind: 0, ahead: 0, dirty: false, error: null };
+        this.state.lastCheck[skill.id] = info;
+        checked.set(skill.id, { ok: true, info, repo: null, skill, local: true });
+        results[index] = { ok: true, id: skill.id, status: 'local' };
+        return;
+      }
+      let repo;
+      try {
+        if (!connectingRepos.has(skill.repo)) {
+          connectingRepos.add(skill.repo);
+          this.#log(job, 'info', `连接 ${this.#repoDisplay(skill.repo, skill)}…`);
         }
-        if (!skill.repo) {
-          const info = { status: 'local', checkedAt: new Date().toISOString(), installedRev: this.state.items[skill.id]?.deployedRev || null, latestRev: null, behind: 0, ahead: 0, dirty: false, error: null };
-          this.state.lastCheck[skill.id] = info;
-          checked.set(skill.id, { ok: true, info, repo: null, skill, local: true });
-          job.results.push({ ok: true, id: skill.id, status: 'local' });
-          job.progress.done = index + 1;
-          continue;
+        repo = await this.#inspectRepo(skill.repo, job, repoCache);
+        if (!answeredRepos.has(skill.repo) && repo.ok) {
+          answeredRepos.add(skill.repo);
+          this.#log(job, 'success', `${repo.label || repo.display} 已响应，远端 ${shortRev(repo.targetRev)}`);
         }
-        let repo;
-        try {
-          if (!repoCache.has(skill.repo)) this.#log(job, 'info', `连接 ${this.#repoDisplay(skill.repo, skill)}…`);
-          repo = await this.#inspectRepo(skill.repo, job, repoCache);
-          if (!repoCache.has(`logged:${skill.repo}`) && repo.ok) {
-            repoCache.set(`logged:${skill.repo}`, true);
-            this.#log(job, 'success', `${repo.label || repo.display} 已响应，远端 ${shortRev(repo.targetRev)}`);
-          }
-        } catch (error) {
-          repo = { ok: false, repoName: skill.repo, error: cleanOutput(error?.message || String(error), 700) };
-        }
-        if (!repo.ok) {
-          if (repo.cancelled) throw new ButlerError('操作已取消', 'CANCELLED', 409);
-          const info = { ...(this.state.lastCheck[skill.id] || {}), status: 'error', checkedAt: new Date().toISOString(), error: repo.error };
-          this.state.lastCheck[skill.id] = info;
-          checked.set(skill.id, { ok: false, info, repo, skill });
-          failures.push(skill.title);
-          job.results.push({ ok: false, id: skill.id, status: 'error', error: repo.error });
-          job.progress.done = index + 1;
-          continue;
-        }
-        const item = this.state.items[skill.id];
-        const installedRev = item?.deployedRev || repo.currentRev;
-        let behind = 0;
-        let ahead = 0;
-        if (installedRev !== repo.targetRev) {
+      } catch (error) {
+        repo = { ok: false, repoName: skill.repo, error: cleanOutput(error?.message || String(error), 700) };
+      }
+      if (!repo.ok) {
+        if (repo.cancelled) throw new ButlerError('操作已取消', 'CANCELLED', 409);
+        const info = { ...(this.state.lastCheck[skill.id] || {}), status: 'error', checkedAt: new Date().toISOString(), error: repo.error };
+        this.state.lastCheck[skill.id] = info;
+        checked.set(skill.id, { ok: false, info, repo, skill });
+        failures.push(skill.title);
+        results[index] = { ok: false, id: skill.id, status: 'error', error: repo.error };
+        return;
+      }
+      const item = this.state.items[skill.id];
+      const installedRev = item?.deployedRev || repo.currentRev;
+      let behind = 0;
+      let ahead = 0;
+      if (installedRev !== repo.targetRev) {
+        if (repo.partialClone) {
+          // Porcelain-only promisor checkouts do not contain the new remote
+          // objects. Asking git to count them can trigger an implicit lazy
+          // fetch and hang for tens of seconds; the advertised tip is newer.
+          behind = Math.max(1, repo.behind || 0);
+          ahead = repo.ahead || 0;
+        } else {
           const count = await this.#git(['rev-list', '--left-right', '--count', `${installedRev}...${repo.targetRev}`], { cwd: repo.gitDir, job, allowFail: true });
           if (count.code === 0) {
             const parts = count.stdout.trim().split(/\s+/).map(Number);
             ahead = parts[0] || 0; behind = parts[1] || 0;
           } else behind = repo.behind;
         }
-        const blockedByDirty = repo.dirty && behind > 0;
-        const status = behind > 0 ? (repo.ahead > 0 || blockedByDirty ? 'blocked' : 'available') : (repo.dirty ? 'dirty' : 'current');
-        const error = status === 'blocked'
-          ? (repo.dirty ? '本地有未提交的修改，已暂停自动更新' : '本地仓库与上游已分叉，无法快进')
-          : status === 'dirty' ? '本地有未提交的修改' : null;
-        const info = {
-          checkedAt: new Date().toISOString(), status, installedRev, latestRev: repo.targetRev,
-          branch: repo.branch, remoteBranch: repo.remoteBranch, behind, ahead, dirty: repo.dirty, error,
-        };
-        this.state.lastCheck[skill.id] = info;
-        checked.set(skill.id, { ok: true, info, repo, skill });
-        job.results.push({ ok: true, id: skill.id, status, behind, latestRev: repo.targetRev });
-        if (status === 'available') this.#log(job, 'update', `${skill.title} 有 ${behind} 个新提交可更新`, skill.id);
-        job.progress.done = index + 1;
       }
+      const blockedByDirty = repo.dirty && behind > 0;
+      const status = behind > 0 ? (repo.ahead > 0 || blockedByDirty ? 'blocked' : 'available') : (repo.dirty ? 'dirty' : 'current');
+      const error = status === 'blocked'
+        ? (repo.dirty ? '本地有未提交的修改，已暂停自动更新' : '本地仓库与上游已分叉，无法快进')
+        : status === 'dirty' ? '本地有未提交的修改' : null;
+      const info = {
+        checkedAt: new Date().toISOString(), status, installedRev, currentRev: repo.currentRev, latestRev: repo.targetRev,
+        partialClone: Boolean(repo.partialClone), branch: repo.branch, remoteBranch: repo.remoteBranch, behind, ahead, dirty: repo.dirty, error,
+      };
+      this.state.lastCheck[skill.id] = info;
+      checked.set(skill.id, { ok: true, info, repo, skill });
+      results[index] = { ok: true, id: skill.id, status, behind, latestRev: repo.targetRev };
+      if (status === 'available') this.#log(job, 'update', `${skill.title} 有 ${behind} 个新提交可更新`, skill.id);
+    };
+    const worker = async () => {
+      while (!fatal) {
+        try {
+          this.#checkCancelled(job);
+          const index = next; next += 1;
+          if (index >= ids.length) return;
+          await checkOne(index);
+          done += 1;
+          job.progress.done = done;
+        } catch (error) {
+          if (!fatal) fatal = error;
+          return;
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(this.checkConcurrency, ids.length) }, () => worker()));
+      if (fatal) throw fatal;
     } finally {
       job.currentId = null;
+      job.results = results.filter(Boolean);
     }
     return { checked, failures };
   }
@@ -1020,6 +1065,29 @@ export class ButlerEngine {
     }
   }
 
+  #reusableInspection(id) {
+    if (!(this.updateReuseMs > 0)) return null;
+    const info = this.state.lastCheck[id];
+    if (!info || info.status !== 'available' || typeof info.partialClone !== 'boolean') return null;
+    const checkedMs = Date.parse(info.checkedAt || '');
+    const ageMs = Date.now() - checkedMs;
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > this.updateReuseMs) return null;
+    if (!info.latestRev || !info.installedRev) return null;
+    const skill = this.#skill(id);
+    if (!skill.repo) return null;
+    const base = this.#repo(skill.repo);
+    return {
+      ok: true, info, skill, ageMs,
+      repo: {
+        repoName: skill.repo, gitDir: base.gitDir, location: base.location, display: base.display,
+        label: base.label || base.display, currentRev: info.currentRev || info.installedRev,
+        targetRev: info.latestRev, branch: info.branch, remoteBranch: info.remoteBranch,
+        ahead: info.ahead || 0, behind: info.behind || 1, dirty: Boolean(info.dirty),
+        partialClone: info.partialClone, reusedInspection: true,
+      },
+    };
+  }
+
   async #runUpdateJob(job, rawIds) {
     await this.init();
     await this.#discoverSkills({ force: true, job });
@@ -1035,8 +1103,31 @@ export class ButlerEngine {
       this.#log(job, 'info', '没有已发现的可更新技能；请先检查更新。');
       return;
     }
-    this.#log(job, 'info', `定向更新：仅复查并更新 ${ids.length} 个已发现可更新的技能。`);
-    const { checked } = await this.#checkSkills(job, ids);
+    this.#log(job, 'info', `定向更新：处理 ${ids.length} 个已知可更新的技能。`);
+    // A check immediately followed by an update already resolved the remote
+    // commits and branch state. Reuse that short-lived snapshot to avoid
+    // paying for every network round trip twice. Expired snapshots, old state
+    // without route metadata, and any non-available entry are checked afresh.
+    const checked = new Map();
+    const toRefresh = [];
+    let oldestAge = 0;
+    for (const id of ids) {
+      const cached = this.#reusableInspection(id);
+      if (cached) {
+        checked.set(id, cached);
+        oldestAge = Math.max(oldestAge, cached.ageMs);
+      } else toRefresh.push(id);
+    }
+    if (toRefresh.length) {
+      if (checked.size) this.#log(job, 'info', `${checked.size} 个技能沿用最近的检查结果；复查其余 ${toRefresh.length} 个目标的线路与版本。`);
+      const refreshed = await this.#checkSkills(job, toRefresh, { total: ids.length });
+      for (const [id, entry] of refreshed.checked) checked.set(id, entry);
+    } else {
+      job.phase = '准备更新';
+      job.progress.total = ids.length;
+      job.progress.done = 0;
+      this.#log(job, 'info', `复用 ${Math.max(1, Math.round(oldestAge / 1000))} 秒内的检查结果，直接准备更新，跳过重复的上游查询。`);
+    }
     const actionable = [];
     const outcomes = new Map();
     for (const id of ids) {

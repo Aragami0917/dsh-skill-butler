@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — 2026-12-24
+
+- Run upstream inspections with a bounded worker pool (default 6, configurable for embedders) instead of visiting repositories serially. Results and progress stay deterministic even when responses arrive out of order.
+- Treat partial clones as promoted archive deployments during inspection: compare the recorded deployed commit with the advertised tip without running history counting that could trigger a slow implicit object fetch. Full clones skip their fetch when already at the tip.
+- Reuse an available inspection for queued updates for five minutes, while explicit checks always recontact upstream. Expired, incomplete, or legacy inspection records are refreshed automatically.
+- Remember which verified transfer route delivered earlier files within an update. Healthy mirrors remain preferred without spending API quota; failed routes are deprioritized, and a successful verified API response can be promoted for later small files. Same-sized poisoned responses never count as a healthy route; only whole-file Git SHA verification does.
+- Extend engine integration coverage to 11 isolated scenarios (added inspection reuse, expiration refresh, and bounded parallel ordering) and add adaptive transfer checks for healthy and failing routes.
+
 ## 1.2.1 — 2026-12-23
 
 - Fix large-file updates when official raw is slow and CDN/proxy mirrors cannot serve reliable range responses. Multi-part files now fall back to the official GitHub Git Blob API for one whole-object download, which is verified against the commit tree's blob SHA before caching or staging.

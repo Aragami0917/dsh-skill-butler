@@ -137,14 +137,14 @@ try {
     const v2 = await publish(fixture, { 'SKILL.md': '---\nname: direct-fixture\ndescription: v2\n---\n# v2\n', 'new-file.txt': 'new\n' });
     let job = e.startCheck([id]);
     job = await e.waitForIdle();
-    assert.equal(job.status, 'success');
+    assert.equal(job.status, 'success', JSON.stringify({ results: job.results, logs: job.logs, error: job.error }));
     let state = await e.getState();
     assert.equal(state.skills[0].check.status, 'available');
     // Fetching for the check must not move the live checkout.
     assert.equal(git(installed, 'rev-parse', 'HEAD'), v1);
     job = e.startUpdate([id]);
     job = await e.waitForIdle();
-    assert.equal(job.status, 'success', JSON.stringify(job));
+    assert.equal(job.status, 'success', JSON.stringify({ results: job.results, logs: job.logs, error: job.error }));
     assert.equal(job.results[0].status, 'updated');
     assert.equal(git(installed, 'rev-parse', 'HEAD'), v2);
     assert.match(await fsp.readFile(path.join(installed, 'SKILL.md'), 'utf8'), /# v2/);
@@ -230,7 +230,7 @@ try {
     assert.equal((await fsp.readFile(path.join(home, 'skills', a, 'SKILL.md'), 'utf8')).replace(/\r\n/g, '\n'), 'name: $shared-a\nversion: 2\n');
   });
 
-  await test('targeted-update-only-rechecks-available-skills', async (home) => {
+  await test('targeted-update-reuses-fresh-inspection', async (home) => {
     const alpha = 'target-alpha'; const beta = 'target-beta';
     const alphaFixture = await makeRemote(home, 'target-alpha', {
       'SKILL.md': '---\nname: Target Alpha\ndescription: v1\n---\n# Alpha v1\n',
@@ -248,7 +248,8 @@ try {
       skill(alpha, alpha, { location: 'skill', title: 'Target Alpha' }),
       skill(beta, beta, { location: 'skill', title: 'Target Beta' }),
     ]);
-    const e = engine(home, reg);
+    const gitCommands = [];
+    const e = engine(home, reg, { beforeExec: async ({ command, args }) => { gitCommands.push({ command, args }); } });
     await e.init();
     let job = e.startCheck([]);
     job = await e.waitForIdle();
@@ -268,6 +269,7 @@ try {
     const clientSource = await fsp.readFile(new URL('../client.js', import.meta.url), 'utf8');
     assert.match(clientSource, /const updateIds = skills\.filter\(\(skill\) => skill\.check\?\.status === 'available'\)\.map\(\(skill\) => skill\.id\);/);
     assert.match(clientSource, /onClick: \(\) => act\('update', updateIds\)/);
+    const commandWatermark = gitCommands.length;
     job = e.startUpdate([]);
     assert.equal(job.progress.total, 1, 'queued update should only count known available skills');
     job = await e.waitForIdle();
@@ -276,9 +278,12 @@ try {
     assert.equal(job.progress.total, 1);
     assert.equal(job.progress.done, 1);
     const logText = job.logs.map((entry) => entry.text);
-    assert.ok(logText.includes('开始检查 1 个技能的上游仓库…'));
-    assert.ok(logText.some((text) => text.startsWith('定向更新：仅复查并更新 1 个')));
+    assert.ok(!logText.some((text) => text.startsWith('开始检查')), 'fresh inspection should not be repeated');
+    assert.ok(logText.some((text) => text.startsWith('定向更新：处理 1 个')));
+    assert.ok(logText.some((text) => /^复用 \d+ 秒内的检查结果，直接准备更新，跳过重复的上游查询/.test(text)));
     assert.ok(!logText.some((text) => text.includes('Target Beta') || text.includes('fixture/target-beta')));
+    const updateCommands = gitCommands.slice(commandWatermark);
+    assert.ok(!updateCommands.some(({ args }) => args.includes('ls-remote') || args.includes('fetch')), 'queued update should reuse the advertised revisions without another remote lookup');
     state = await e.getState();
     assert.equal(state.stats.updates, 0);
     assert.equal(state.skills.find((entry) => entry.id === alpha).backupCount, undefined);
@@ -288,6 +293,69 @@ try {
     assert.deepEqual(state.skills.find((entry) => entry.id === beta).check, checkedBefore);
     assert.equal(git(path.join(home, 'skills', beta), 'rev-parse', 'HEAD'), betaHead);
     assert.equal(await fsp.readFile(path.join(home, 'skills', beta, 'SKILL.md'), 'utf8'), betaText);
+  });
+
+  await test('expired-inspection-is-refreshed-before-update', async (home) => {
+    const id = 'stale-fixture';
+    const fixture = await makeRemote(home, id, { 'SKILL.md': '---\nname: stale-fixture\ndescription: v1\n---\n' });
+    await clone(fixture.remote, path.join(home, 'skills', id));
+    const reg = registry({ [id]: { dir: id, location: 'skill', display: `fixture/${id}`, label: 'Stale Fixture' } }, [skill(id, id, { title: 'Stale Fixture', location: 'skill' })]);
+    const e = engine(home, reg);
+    await e.init();
+    await publish(fixture, { 'SKILL.md': '---\nname: stale-fixture\ndescription: v2\n---\n' });
+    let job = e.startCheck([id]);
+    job = await e.waitForIdle();
+    assert.equal(job.status, 'success', JSON.stringify({ results: job.results, logs: job.logs, error: job.error }));
+    assert.equal((await e.getState()).skills[0].check.status, 'available');
+    const stateFile = path.join(home, 'skill-butler', 'state.json');
+    const persisted = JSON.parse(await fsp.readFile(stateFile, 'utf8'));
+    persisted.lastCheck[id].checkedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    await write(stateFile, JSON.stringify(persisted, null, 2));
+
+    // A persisted snapshot older than the five-minute window must be checked
+    // again rather than trusting a stale remote tip.
+    const restarted = engine(home, reg);
+    await restarted.init();
+    job = restarted.startUpdate([]);
+    job = await restarted.waitForIdle();
+    assert.equal(job.status, 'success', JSON.stringify({ results: job.results, logs: job.logs, error: job.error }));
+    assert.deepEqual(job.results.map(({ id: resultId, status }) => ({ id: resultId, status })), [{ id, status: 'updated' }]);
+    const logText = job.logs.map((entry) => entry.text);
+    assert.ok(logText.includes('开始检查 1 个技能的上游仓库…'));
+    assert.ok(!logText.some((text) => text.startsWith('复用 ')));
+    assert.match(await fsp.readFile(path.join(home, 'skills', id, 'SKILL.md'), 'utf8'), /description: v2/);
+  });
+
+  await test('check-is-bounded-parallel-and-keeps-result-order', async (home) => {
+    const ids = Array.from({ length: 7 }, (_, index) => `parallel-${index}`);
+    for (const id of ids) await write(path.join(home, 'skills', id, 'SKILL.md'), `---\nname: ${id}\n---\n`);
+    const reg = registry(fixtureRepos(home, ids.map((id) => `repo-${id}`)), ids.map((id) => skill(id, `repo-${id}`)));
+    let active = 0;
+    let maxActive = 0;
+    const delays = [70, 60, 50, 40, 30, 20, 10];
+    const e = new ButlerEngine({
+      homeDir: home, registry: reg, gitCommand: GIT, checkConcurrency: 3,
+      testHooks: {
+        inspectRepo: async (repo) => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          const index = ids.findIndex((id) => repo.repoName === `repo-${id}`);
+          await new Promise((resolve) => setTimeout(resolve, delays[index]));
+          active -= 1;
+          const rev = 'a'.repeat(40);
+          return { ok: true, repoName: repo.repoName, gitDir: repo.gitDir, location: repo.location, display: repo.display, label: repo.label, currentRev: rev, targetRev: rev, branch: 'main', remoteBranch: 'origin/main', ahead: 0, behind: 0, dirty: false, partialClone: true };
+        },
+      },
+    });
+    await e.init();
+    let job = e.startCheck(ids);
+    job = await e.waitForIdle();
+    assert.equal(job.status, 'success', JSON.stringify(job));
+    assert.equal(maxActive, 3, 'check should run no more than its configured worker count');
+    assert.deepEqual(job.results.map((entry) => entry.id), ids, 'out-of-order responses must not reorder results');
+    assert.equal(job.progress.done, ids.length);
+    assert.equal(job.progress.total, ids.length);
+    assert.equal((await e.getState()).stats.checked, ids.length);
   });
 
   await test('http-loopback-token-actions', async (home) => {
@@ -400,7 +468,7 @@ try {
     const e = engine(home, registry({}, []));
     await e.init();
     const state = await e.getState();
-    assert.equal(state.product.version, '1.2.1');
+    assert.equal(state.product.version, '1.3.0');
     assert.equal(state.stats.backups, undefined);
     const persisted = JSON.parse(await fsp.readFile(path.join(dataDir, 'state.json'), 'utf8'));
     assert.equal(persisted.version, 2);

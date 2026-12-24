@@ -464,7 +464,7 @@
               ),
               h('div', { className: 'skb-hero-actions' },
                 h('button', { type: 'button', className: 'skb-btn', disabled: busy, onClick: () => act('check'), title: '向所有已接管的上游仓库查询新版本' }, running && job.type === 'check' ? h('span', { className: 'skb-spin-ring' }) : h(Icon, { name: 'refresh', size: 16 }), checkLabel),
-                showUpdateAction ? h('button', { type: 'button', className: 'skb-btn skb-btn-primary', disabled: busy, onClick: () => act('update', updateIds), title: updateIds.length ? `仅复查并更新 ${updateIds.length} 个有更新的技能` : '正在应用已发现的可更新技能' }, running && job.type === 'update' ? h('span', { className: 'skb-spin-ring' }) : h(Icon, { name: 'spark', size: 16 }), updateLabel, updateCount > 0 ? h('span', { className: 'count', 'aria-label': `${updateCount} 个可更新` }, updateCount) : null) : null
+                showUpdateAction ? h('button', { type: 'button', className: 'skb-btn skb-btn-primary', disabled: busy, onClick: () => act('update', updateIds), title: updateIds.length ? `更新已发现的 ${updateIds.length} 个可更新技能，优先复用近期的检查结果` : '正在应用已发现的可更新技能' }, running && job.type === 'update' ? h('span', { className: 'skb-spin-ring' }) : h(Icon, { name: 'spark', size: 16 }), updateLabel, updateCount > 0 ? h('span', { className: 'count', 'aria-label': `${updateCount} 个可更新` }, updateCount) : null) : null
               )
             ),
             error ? h('div', { className: 'skb-banner', role: 'alert' }, h(Icon, { name: 'alert', size: 16 }), h('div', null, h('strong', null, '连接暂时中断。'), ` ${error}${data ? ' 已保留上次读取的状态。' : ''}`), h('button', { type: 'button', className: 'skb-btn skb-btn-small', onClick: () => loadState(), style: { marginLeft: 'auto' } }, '重试')) : null,
@@ -492,7 +492,7 @@
                   h('h3', null, emptyCopy[0]), h('p', null, emptyCopy[1]),
                   filter !== 'all' || query ? h('button', { type: 'button', className: 'skb-btn skb-btn-small', onClick: () => { setFilter('all'); setQuery(''); } }, '查看全部技能') : null
                 ),
-                h('div', { className: 'skb-footnote' }, '技能管家 1.2.1', h('i'), '自动发现', h('i'), '增量更新', h('i'), '不留历史备份')
+                h('div', { className: 'skb-footnote' }, '技能管家 1.3.0', h('i'), '自动发现', h('i'), '增量更新', h('i'), '不留历史备份')
               ),
               h(JobPanel, { job: running ? job : (job || data.job), activity: data.activity || [], cancelRequested, onCancel: () => act('cancel'), busy, posting })
             )

@@ -74,7 +74,29 @@ try {
   assert.deepEqual(await readFile(path.join(stageMirror, 'a.md')), smallA); assert.deepEqual(await readFile(path.join(stageMirror, 'b.md')), smallB);
   assert.equal(mirrorUrls.filter((url) => url.startsWith('https://raw.githubusercontent.com/')).length, 1, 'official is probed only once after detection');
   assert.equal(mirrorUrls.filter((url) => url.startsWith('https://cdn.jsdelivr.net/')).length, 2);
+  assert.ok(!mirrorUrls.some((url) => url.includes('gh-proxy.com')), 'a mirror that already worked should serve later files first');
   assert.ok(!mirrorUrls.some((url) => url.includes('api.github.com')), 'healthy mirrors must not consume API quota');
+
+  // If the early mirrors fail outright, a verified API response promotes the
+  // API for subsequent small files without retrying dead mirrors first.
+  const stageRoute = path.join(tmp, 'stage-route-health'), cacheRoute = path.join(tmp, 'cache-route-health');
+  await mkdir(stageRoute, { recursive: true });
+  const routeUrls = [];
+  const runRouteHealth = async (args) => {
+    const output = args[args.indexOf('--output') + 1], url = args.at(-1); routeUrls.push(url);
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { code: 28, stdout: '', stderr: 'simulated slow official connection' };
+    if (url.startsWith('https://api.github.com/')) {
+      await writeFile(output, url.includes('a.md') ? smallA : smallB); return { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 22, stdout: '', stderr: 'simulated mirror failure' };
+  };
+  const routed = await applyDelta({ ...base, run: runRouteHealth, cacheDir: cacheRoute, repoName: 'route-health', rev: '5'.repeat(40), oldRev: '6'.repeat(40), oldManifest: { truncated: false, tree: [] }, newManifest: smallManifest, stageDir: stageRoute, concurrency: 1 });
+  assert.equal(routed.files, 2);
+  assert.deepEqual(await readFile(path.join(stageRoute, 'a.md')), smallA); assert.deepEqual(await readFile(path.join(stageRoute, 'b.md')), smallB);
+  assert.equal(routeUrls.filter((url) => url.startsWith('https://raw.githubusercontent.com/')).length, 1);
+  assert.equal(routeUrls.filter((url) => url.startsWith('https://cdn.jsdelivr.net/')).length, 1, 'failed CDN should not be retried before the verified API route');
+  assert.equal(routeUrls.filter((url) => url.includes('gh-proxy.com')).length, 1, 'failed proxy should not be retried before the verified API route');
+  assert.equal(routeUrls.filter((url) => url.startsWith('https://api.github.com/')).length, 2);
 
   // Large files that need several range requests are the mirrors' weak spot.
   // The official Git Blob API must recover the whole object without Range,

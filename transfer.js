@@ -115,6 +115,16 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
   let failure = null;
   let directSlow = false;
   let directNoticeLogged = false;
+  // Remember which transports actually worked during this job. A healthy CDN
+  // keeps serving later files without spending API quota; after repeated
+  // stalls, the verified GitHub API is tried earlier for small files too.
+  const routeHealth = new Map();
+  const routeScore = (name) => { const value = routeHealth.get(name); return value ? value.ok - value.fail : 0; };
+  const recordRoute = (name, ok) => {
+    const value = routeHealth.get(name) || { ok: 0, fail: 0 };
+    if (ok) value.ok += 1; else value.fail += 1;
+    routeHealth.set(name, value);
+  };
   // Range-capable mirrors are unreliable for some large files. The official
   // Git Blob API returns the whole object; accept it only after verifying its
   // Git blob SHA before publishing it to the cache.
@@ -175,7 +185,9 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
       ...(apiAllowed ? [{ ...apiSource, mirror: 'GitHub API' }] : []),
       { ...cdn, maxTime: 65, connect: 10 },
       { ...proxy, maxTime: 65, connect: 10 },
-    ];
+    ].map((source, index) => ({ source, index }))
+      .sort((a, b) => routeScore(b.source.mirror) - routeScore(a.source.mirror) || a.index - b.index)
+      .map(({ source }) => source);
     const official = { url: direct, official: true, maxTime: DIRECT_PROBE_SECONDS, connect: 5, speedTime: 5, speedLimit: 8192 };
     const sources = directSlow
       ? [...mirrors, { ...official, maxTime: 75, connect: 10, speedTime: 10, speedLimit: 4096 }]
@@ -193,8 +205,14 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
       if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
       if (result.code === 0) {
         let actual = -1; try { actual = (await fsp.stat(piece.file)).size; } catch {}
-        if (actual === piece.length) return 'part';
+        if (actual === piece.length) {
+          // Only the final whole-file Git SHA check decides whether a route
+          // delivered trustworthy bytes. Do not reward same-sized poison.
+          piece.servedBy = source.mirror || null;
+          return 'part';
+        }
       }
+      if (source.mirror) recordRoute(source.mirror, false);
       const officialProbeFailed = source.official && !directSlow;
       if (officialProbeFailed) {
         directSlow = true;
@@ -240,6 +258,7 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
       const actual = hash.digest('hex');
       if (actual !== task.change.sha) { await fsp.rm(temp, { force: true }); for (const piece of task.pieces) await fsp.rm(piece.file, { force: true }); throw new TransferError(`文件完整性校验失败：${task.change.path}`, 'INTEGRITY_FAILED'); }
       await fsp.rename(temp, task.final);
+      for (const piece of task.pieces) if (piece.servedBy) recordRoute(piece.servedBy, true);
       for (const piece of task.pieces) await fsp.rm(piece.file, { force: true });
       completed += 1; publish(true);
     }

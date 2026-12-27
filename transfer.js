@@ -9,9 +9,12 @@ import path from 'node:path';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const CHUNK = 256 * 1024;
-const CONCURRENCY = 14;
+// CDNs rate-limit bursts. Six workers still saturate slow links while leaving
+// enough request spacing for jsDelivr to answer every file without HTTP 429.
+const CONCURRENCY = 6;
 const DIRECT_PROBE_SECONDS = 12;
 const BLOB_API_MAX_BYTES = 100 * 1024 * 1024;
+const API_BLOCK_PATTERN = /(?:HTTP[^\n]*403|returned error:\s*403|API rate limit|rate limit exceeded)/i;
 
 export class TransferError extends Error {
   constructor(message, code = 'TRANSFER_FAILED') { super(message); this.name = 'TransferError'; this.code = code; }
@@ -115,6 +118,17 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
   let failure = null;
   let directSlow = false;
   let directNoticeLogged = false;
+  let apiUnavailable = false;
+  let apiNoticeLogged = false;
+  const unavailableApi = (result) => API_BLOCK_PATTERN.test(`${result?.stderr || ''}\n${result?.stdout || ''}`);
+  const markApiUnavailable = () => {
+    if (apiUnavailable) return;
+    apiUnavailable = true;
+    if (!apiNoticeLogged) {
+      apiNoticeLogged = true;
+      log?.('warn', 'GitHub API 当前额度或权限不可用，停止继续消耗该线路；优先使用不占 API 额度的校验镜像。');
+    }
+  };
   // Remember which transports actually worked during this job. A healthy CDN
   // keeps serving later files without spending API quota; after repeated
   // stalls, the verified GitHub API is tried earlier for small files too.
@@ -130,7 +144,7 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
   // Git blob SHA before publishing it to the cache.
   const fetchWholeBlob = async (task) => {
     const change = task.change;
-    if (failure || change.size <= 0 || change.size > BLOB_API_MAX_BYTES) return false;
+    if (failure || apiUnavailable || change.size <= 0 || change.size > BLOB_API_MAX_BYTES) return false;
     if (task.wholeTried) return false;
     task.wholeTried = true;
     if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
@@ -144,7 +158,10 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
         '--user-agent', 'dsh-skill-butler', '--output', temp, url,
       ], { timeoutMs: 168000 });
       if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
-      if (result.code !== 0) return false;
+      if (result.code !== 0) {
+        if (unavailableApi(result)) markApiUnavailable();
+        return false;
+      }
       let bytes;
       try { bytes = await fsp.readFile(temp); } catch { return false; }
       if (bytes.length !== change.size || gitBlobHash(bytes) !== change.sha) {
@@ -178,7 +195,7 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
     const apiSource = { url: `https://api.github.com/repos/${display}/contents/${encoded}?ref=${rev}`, headers: ['--header', 'Accept: application/vnd.github.raw+json'], maxTime: 40, connect: 8 };
     const cdn = { url: `https://cdn.jsdelivr.net/gh/${display}@${rev}/${encoded}`, maxTime: 48, connect: 8, mirror: 'jsDelivr' };
     const proxy = { url: `https://gh-proxy.com/${direct}`, maxTime: 48, connect: 8, mirror: 'gh-proxy' };
-    const apiAllowed = task.pieces.length === 1 && change.size <= 220 * 1024;
+    const apiAllowed = !apiUnavailable && task.pieces.length === 1 && change.size <= 220 * 1024;
     const mirrors = [
       cdn,
       proxy,
@@ -212,6 +229,7 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
           return 'part';
         }
       }
+      if (source.mirror === 'GitHub API' && unavailableApi(result)) markApiUnavailable();
       if (source.mirror) recordRoute(source.mirror, false);
       const officialProbeFailed = source.official && !directSlow;
       if (officialProbeFailed) {
@@ -222,7 +240,30 @@ export async function applyDelta({ run, curlCommand, cacheDir, repoName, display
       if (officialProbeFailed && !apiAllowed && await fetchWholeBlob(task)) return 'whole';
       if (attempt < sources.length) { log?.('warn', `下载分片换源重试 ${attempt}/${sources.length - 1}：${path.basename(change.path)} @ ${piece.start}${source.mirror ? `（${source.mirror}）` : ''}`); await sleep(250 * attempt); }
     }
-    if (!failure && !apiAllowed && await fetchWholeBlob(task)) return 'whole';
+    // jsDelivr occasionally throttles a burst for a second or two. Do not let
+    // one transient response discard the whole update: cool down and retry a
+    // small number of times. Every response still passes the final Git SHA
+    // check before it can enter the cache or staging tree.
+    for (const [round, delay] of [[1, 600], [2, 1400], [3, 2800]]) {
+      if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
+      if (failure) return;
+      await sleep(delay);
+      const retry = { ...cdn, maxTime: 42, connect: 8 };
+      if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
+      log?.('warn', `线路暂时限流，等待后重试 ${round}/3：${path.basename(change.path)} @ ${piece.start}（jsDelivr）`);
+      const args = ['--silent', '--show-error', '--location', '--fail', '--connect-timeout', String(retry.connect), '--max-time', String(retry.maxTime)];
+      if (change.size > 0) args.push('--range', `${piece.start}-${piece.end}`);
+      args.push('--user-agent', 'dsh-skill-butler', '--output', piece.file, retry.url);
+      const result = await run(args, { timeoutMs: (retry.maxTime + 4) * 1000 });
+      if (job?.cancelRequested) throw new TransferError('操作已取消', 'CANCELLED');
+      if (result.code === 0) {
+        let actual = -1; try { actual = (await fsp.stat(piece.file)).size; } catch {}
+        if (actual === piece.length) { piece.servedBy = 'jsDelivr'; return 'part'; }
+      }
+      recordRoute('jsDelivr', false);
+      await fsp.rm(piece.file, { force: true });
+    }
+    if (!failure && !apiAllowed && !apiUnavailable && await fetchWholeBlob(task)) return 'whole';
     return false;
   };
   let cursor = 0;

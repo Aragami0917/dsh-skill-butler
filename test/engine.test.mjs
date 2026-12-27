@@ -563,6 +563,44 @@ try {
     assert.deepEqual(state.skills.map((entry) => entry.id), ['local-notes']);
     assert.equal(state.stats.total, 1);
   });
+
+  await test('partial-clone-uses-remembered-verified-tip-during-outage', async (home) => {
+    const id = 'remembered-tip';
+    const fixture = await makeRemote(home, id, { 'SKILL.md': '# v1\n' });
+    const repo = path.join(home, 'skill-sources', id);
+    await clone(fixture.remote, repo);
+    const v1 = git(repo, 'rev-parse', 'HEAD');
+    await fsp.cp(path.join(repo, 'SKILL.md'), path.join(home, 'skills', id, 'SKILL.md'));
+    git(repo, 'config', 'remote.origin.promisor', 'true');
+    const v2 = await publish(fixture, { 'SKILL.md': '# v2\n' });
+    const reg = registry(fixtureRepos(home, [id]), [skill(id, id)]);
+    let tipCalls = 0;
+    const outage = { remoteTip: async () => { tipCalls += 1; throw Object.assign(new Error('simulated upstream rate limit'), { code: 'REMOTE_UNAVAILABLE' }); } };
+    const e = engine(home, reg, outage);
+    await e.init();
+    e.state.lastCheck[id] = { status: 'error', latestRev: v2, branch: 'main', installedRev: v1 };
+    let job = e.startCheck([id]);
+    job = await e.waitForIdle();
+    assert.equal(job.status, 'success', JSON.stringify({ results: job.results, logs: job.logs, error: job.error }));
+    assert.equal(tipCalls, 1);
+    assert.equal(job.results[0].status, 'available');
+    assert.equal(job.results[0].latestRev, v2);
+    assert.ok(job.logs.some((entry) => /上次已核实/.test(entry.text)));
+
+    // Remembered data is scoped to the same repository and branch. A different
+    // repository must still report the genuine upstream failure.
+    const otherRepo = path.join(home, 'skill-sources', 'other-repo');
+    await clone(fixture.remote, otherRepo);
+    await write(path.join(home, 'skills', 'other', 'SKILL.md'), '# other\n');
+    git(otherRepo, 'config', 'remote.origin.promisor', 'true');
+    const otherReg = registry(fixtureRepos(home, ['other-repo']), [skill('other', 'other-repo')]);
+    const other = engine(home, otherReg, outage);
+    await other.init();
+    job = other.startCheck(['other']); job = await other.waitForIdle();
+    assert.equal(job.status, 'error');
+    assert.equal(job.results[0].status, 'error');
+    assert.match(job.results[0].error, /remoteTip|simulated upstream rate limit/);
+  });
 } finally {
   await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.2 — 2026-12-27
+
+- Reduce verified delta transfer concurrency from 14 to 6 workers so CDN bursts do not trip per-IP rate limits during large updates.
+- Add bounded cooldown retries for temporarily throttled jsDelivr responses. Only a response matching the expected fragment length can proceed to final Git blob SHA verification; rejected bytes never enter the cache or installed skill.
+- Treat GitHub API HTTP 403/429 rate-limit responses as a circuit-breaker signal: stop spending requests on that route for the remainder of the update and keep transferring through verified mirrors without relying on API quota.
+- Extend the complete-archive last resort from 4 to 12 minutes with a low-speed guard, preventing deterministic truncation of multi-megabyte archives on slow but still progressing connections.
+- If direct Git and the anonymous GitHub API are briefly unavailable at the same time, a partial clone may reuse the last verified tip recorded for the same repository and branch, then validate every updated blob against that immutable commit. Records are never shared across repositories; without a valid prior record the real lookup error is shown.
+- Add regression coverage for API 403 circuit breaking, transient CDN 429 cooldown recovery, healthy-route reuse and remembered-tip repository isolation.
+
 ## 1.3.1 — 2026-12-27
 
 - Add DSH `0.4.0-rc.1` to the supported runtime range while keeping `0.3.0-rc.5` compatibility. The host routes, sidebar slot registration, dependency list and client metadata APIs used by Skill Butler were verified against both versions.

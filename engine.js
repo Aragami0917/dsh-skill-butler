@@ -5,7 +5,9 @@ import * as fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadRegistry } from './registry.js';
-import { TransferError, fetchManifest, applyDelta } from './transfer.js';
+// Versioned specifier ensures a live DSH plugin reload actually picks up the
+// hardened transfer module instead of Node's already-cached v1.3.1 instance.
+import { TransferError, fetchManifest, applyDelta } from './transfer.js?v=1.3.2';
 import { autoSkillPresentation, isDiscoverableName, normalizeGitHubRemote, parseSkillMetadata } from './discovery.js';
 
 const COMMAND_TIMEOUT = 12 * 60 * 1000;
@@ -431,7 +433,7 @@ export class ButlerEngine {
     const job = this.activeJob || this.lastJob;
     return {
       schema: 1, generatedAt: new Date().toISOString(),
-      product: { name: '技能管家', english: 'Skill Butler', version: '1.3.1', tagline: '让每一个技能，都保持在最佳状态。' },
+      product: { name: '技能管家', english: 'Skill Butler', version: '1.3.2', tagline: '让每一个技能，都保持在最佳状态。' },
       skills,
       stats: {
         total: skills.length, installed: installedSkills.length,
@@ -600,9 +602,28 @@ export class ButlerEngine {
       let targetRev;
       let range = [0, 0];
       let dirtyOutput = '';
+      const tip = this.testHooks?.remoteTip
+        ? () => this.testHooks.remoteTip(repo, branch, job)
+        : () => this.#remoteTip(repo, branch, job);
       if (partialClone) {
         if (!/^[A-Za-z0-9._/-]+$/.test(branch)) throw new ButlerError('无法识别上游默认分支。', 'REMOTE_BRANCH_INVALID');
-        targetRev = await this.#remoteTip(repo, branch, job);
+        try {
+          targetRev = await tip();
+        } catch (error) {
+          if (error?.code === 'CANCELLED' || job?.cancelRequested) throw error;
+          // GitHub can rate-limit anonymous API requests and sometimes drops
+          // direct Git connections too. A previously advertised, immutable
+          // commit is still a safe update target: its tree is fetched by SHA
+          // and every blob is verified. Never invent a revision or substitute
+          // a different repository's history; otherwise keep the real error.
+          const remembered = error?.code === 'REMOTE_UNAVAILABLE'
+            ? Object.entries(this.state.lastCheck || {}).find(([id, info]) =>
+              this.skillIds.includes(id) && this.#skill(id)?.repo === repoName && info?.branch === branch && /^[0-9a-f]{40,64}$/.test(String(info.latestRev || '')))?.[1]
+            : null;
+          if (!remembered) throw error;
+          targetRev = remembered.latestRev;
+          this.#log(job, 'warn', `${repo.label || repo.display}：暂时无法查询远端引用，改用上次已核实的版本 ${shortRev(targetRev)}；更新内容仍逐文件校验。`);
+        }
         if (!/^[0-9a-f]{40,64}$/.test(targetRev)) throw new ButlerError(`找不到 ${repo.display} 的远端分支 ${remoteBranch}`, 'REMOTE_BRANCH_MISSING');
         // Deployed partial clones are updated from an archive and tracked by
         // the deployed commit recorded in state.json. Their original checkout
@@ -614,7 +635,7 @@ export class ButlerEngine {
         // Only fetch when the lightweight ref lookup actually finds something
         // new; if that lookup is unavailable, let Git fetch try instead.
         let advertised = '';
-        try { advertised = await this.#remoteTip(repo, branch, job); } catch (error) {
+        try { advertised = await tip(); } catch (error) {
           if (error?.code === 'CANCELLED' || job?.cancelRequested) throw error;
         }
         if (advertised === currentRev) targetRev = advertised;
@@ -879,9 +900,13 @@ export class ButlerEngine {
       const systemCurl = path.join(this.env.SystemRoot || 'C:\\Windows', 'System32', 'curl.exe');
       const curlCommand = existsSync(systemCurl) ? systemCurl : 'curl';
       const downloaded = await this.#exec(curlCommand, [
-        '--location', '--fail', '--silent', '--show-error', '--connect-timeout', '20', '--max-time', '240',
+        // Large skills can exceed 20 MiB. On slow but healthy links the old
+        // four-minute cap deterministically truncated the archive even while
+        // bytes were still arriving. Keep a stall guard, but allow 12 minutes.
+        '--location', '--fail', '--silent', '--show-error', '--connect-timeout', '20', '--max-time', '720',
+        '--speed-time', '45', '--speed-limit', '512',
         '--user-agent', 'dsh-skill-butler', '--output', archivePath, url,
-      ], { cwd: workDir, job, timeoutMs: 260000 });
+      ], { cwd: workDir, job, timeoutMs: 750000 });
       if (job?.cancelRequested) throw new ButlerError('操作已取消', 'CANCELLED', 409);
       if (downloaded.code !== 0) throw new ButlerError(`下载上游源码归档失败：${cleanOutput(downloaded.stderr || downloaded.stdout || `退出码 ${downloaded.code}`, 350)}`, 'ARCHIVE_DOWNLOAD_FAILED');
       this.#checkCancelled(job);

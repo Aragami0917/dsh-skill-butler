@@ -148,5 +148,34 @@ try {
   };
   await assert.rejects(applyDelta({ ...base, run: runBadMirror, cacheDir: cacheBadMirror, repoName: 'bad-mirror', rev: 'e'.repeat(40), oldRev: 'f'.repeat(40), oldManifest: { truncated: false, tree: [] }, newManifest: { truncated: false, tree: [blob('skills/demo/a.md', smallA)] }, stageDir: stageBadMirror, concurrency: 1 }), (error) => error instanceof TransferError && error.code === 'INTEGRITY_FAILED');
   assert.equal(await exists(path.join(stageBadMirror, 'a.md')), false);
+
+  // A 403 from GitHub's unauthenticated API is a rate limit, not a reason to
+  // fail the whole update. Disable that route for the rest of the job and let
+  // a temporarily throttled CDN recover after a short, bounded cooldown.
+  const stageThrottle = path.join(tmp, 'stage-throttle'), cacheThrottle = path.join(tmp, 'cache-throttle');
+  await mkdir(stageThrottle, { recursive: true });
+  let apiCalls = 0, cdnCalls = 0;
+  const runThrottled = async (args) => {
+    const output = args[args.indexOf('--output') + 1], url = args.at(-1);
+    if (url.startsWith('https://raw.githubusercontent.com/')) return { code: 28, stdout: '', stderr: 'simulated slow official connection' };
+    if (url.includes('gh-proxy.com')) return { code: 28, stdout: '', stderr: 'simulated proxy timeout' };
+    if (url.startsWith('https://api.github.com/')) {
+      apiCalls += 1; return { code: 22, stdout: '', stderr: 'curl: (22) The requested URL returned error: 403' };
+    }
+    if (url.startsWith('https://cdn.jsdelivr.net/')) {
+      cdnCalls += 1;
+      if (cdnCalls <= 3) return { code: 22, stdout: '', stderr: 'curl: (22) The requested URL returned error: 429' };
+      const rel = decodeURIComponent(url.split('/').slice(6).join('/'));
+      await writeFile(output, rel.endsWith('a.md') ? smallA : smallB);
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 22, stdout: '', stderr: 'unexpected route' };
+  };
+  const throttled = await applyDelta({ ...base, run: runThrottled, cacheDir: cacheThrottle, repoName: 'throttled', rev: '7'.repeat(40), oldRev: '8'.repeat(40), oldManifest: { truncated: false, tree: [] }, newManifest: smallManifest, stageDir: stageThrottle, concurrency: 1 });
+  assert.equal(throttled.files, 2);
+  assert.deepEqual(await readFile(path.join(stageThrottle, 'a.md')), smallA);
+  assert.deepEqual(await readFile(path.join(stageThrottle, 'b.md')), smallB);
+  assert.equal(apiCalls, 1, 'a rate-limited API must be disabled after the first 403');
+  assert.equal(cdnCalls, 5, 'throttled CDN responses must be retried after cooldown, then stay preferred for later files');
 } finally { await rm(tmp, { recursive: true, force: true }); }
 console.log('PASS transfer-delta-ranges-resume-integrity');

@@ -468,7 +468,7 @@ try {
     const e = engine(home, registry({}, []));
     await e.init();
     const state = await e.getState();
-    assert.equal(state.product.version, '1.3.0');
+    assert.equal(state.product.version, JSON.parse(await fsp.readFile(new URL('../package.json', import.meta.url), 'utf8')).version);
     assert.equal(state.stats.backups, undefined);
     const persisted = JSON.parse(await fsp.readFile(path.join(dataDir, 'state.json'), 'utf8'));
     assert.equal(persisted.version, 2);

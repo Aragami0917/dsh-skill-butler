@@ -3,7 +3,7 @@
 [![CI](https://github.com/Aragami0917/dsh-skill-butler/actions/workflows/ci.yml/badge.svg)](https://github.com/Aragami0917/dsh-skill-butler/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f58a4b.svg)](LICENSE)
 
-> **English summary:** Skill Butler is a local-first DeepSeek Harness sidebar bundle that discovers the skills installed in `~/.dsh/skills`, checks their GitHub remotes, and updates code with verified, resumable delta transfers. It has no third-party runtime dependencies. Tested on Windows 11 with DSH `0.3.0-rc.5`; other platforms have not been end-to-end verified. Updates keep no historical backups and cannot be rolled back after completion.
+> **English summary:** Skill Butler is a local-first DeepSeek Harness sidebar bundle that discovers the skills installed in `~/.dsh/skills`, checks their GitHub remotes, and updates code with verified, resumable delta transfers. It has no third-party runtime dependencies. Tested on Windows 11 with DSH `0.3.0-rc.5` and `0.4.0-rc.1`; other platforms have not been end-to-end verified. Updates keep no historical backups and cannot be rolled back after completion.
 
 ![技能管家界面预览](assets/preview.webp)
 
@@ -21,7 +21,7 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| DSH | 声明 `^0.3.0-rc.5`；在 `0.3.0-rc.5` 上完成实机验证 |
+| DSH | 声明 `^0.3.0-rc.5 \|\| ^0.4.0-rc.1`；在 `0.3.0-rc.5` 与 `0.4.0-rc.1` 上完成实机验证 |
 | Node.js | 要求 `>=20.11`，无第三方运行时依赖 |
 | 已实机验证系统 | Windows 11 x64（Python 3.12、Git、选择性使用 Bun） |
 | 未完成端到端验证 | macOS、Linux；CI 在 Windows 与 Ubuntu 的 Node 20/22 上运行测试 |
@@ -32,7 +32,7 @@
 
 仓库本身就是可加载的 DSH bundle，无需构建，也没有 `postinstall` 脚本。
 
-1. 从 [Releases](https://github.com/Aragami0917/dsh-skill-butler/releases) 下载 `dsh-skill-butler-1.3.0.tgz`，或在本地克隆：
+1. 从 [Releases](https://github.com/Aragami0917/dsh-skill-butler/releases) 下载 `dsh-skill-butler-1.3.1.tgz`，或在本地克隆：
 
    ```powershell
    git clone https://github.com/Aragami0917/dsh-skill-butler.git

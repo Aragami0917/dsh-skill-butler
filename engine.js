@@ -431,7 +431,7 @@ export class ButlerEngine {
     const job = this.activeJob || this.lastJob;
     return {
       schema: 1, generatedAt: new Date().toISOString(),
-      product: { name: '技能管家', english: 'Skill Butler', version: '1.3.0', tagline: '让每一个技能，都保持在最佳状态。' },
+      product: { name: '技能管家', english: 'Skill Butler', version: '1.3.1', tagline: '让每一个技能，都保持在最佳状态。' },
       skills,
       stats: {
         total: skills.length, installed: installedSkills.length,

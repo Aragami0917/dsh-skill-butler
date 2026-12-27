@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 — 2026-12-27
+
+- Add DSH `0.4.0-rc.1` to the supported runtime range while keeping `0.3.0-rc.5` compatibility. The host routes, sidebar slot registration, dependency list and client metadata APIs used by Skill Butler were verified against both versions.
+- Refresh the package, product metadata, README and test version expectations for this release. No update or download behavior changed.
+- Windows 11 end-to-end verification now covers DSH `0.4.0-rc.1`: sidebar panel registration, live skill inventory, manual update checks and the nine-skill runtime health report.
+
 ## 1.3.0 — 2026-12-24
 
 - Run upstream inspections with a bounded worker pool (default 6, configurable for embedders) instead of visiting repositories serially. Results and progress stay deterministic even when responses arrive out of order.

@@ -492,7 +492,7 @@
                   h('h3', null, emptyCopy[0]), h('p', null, emptyCopy[1]),
                   filter !== 'all' || query ? h('button', { type: 'button', className: 'skb-btn skb-btn-small', onClick: () => { setFilter('all'); setQuery(''); } }, '查看全部技能') : null
                 ),
-                h('div', { className: 'skb-footnote' }, '技能管家 1.3.0', h('i'), '自动发现', h('i'), '增量更新', h('i'), '不留历史备份')
+                h('div', { className: 'skb-footnote' }, '技能管家 1.3.1', h('i'), '自动发现', h('i'), '增量更新', h('i'), '不留历史备份')
               ),
               h(JobPanel, { job: running ? job : (job || data.job), activity: data.activity || [], cancelRequested, onCancel: () => act('cancel'), busy, posting })
             )
